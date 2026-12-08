@@ -6,6 +6,7 @@ import pandas as pd
 import yfinance as yf
 import time
 from Supporting_functions import *
+from scipy.linalg import sqrtm
 
 
 ### Each question is implemented in a function named question_i()
@@ -324,9 +325,372 @@ def question_5():
 
 
 
+### Question 6)
+
+def question_6():
+
+    print("\nQuestion 6\n")
+
+    ### See the report 
+
+
+### Question 7)
+
+def sqp_solver(A, b, x0, k_max=100, tol=1e-6):
+    """SQP for  min 1/2 ||Ax - b||^2  s.t.  0 <= x <= 1,  ||x||^2 >= 1/2.
+
+    At each iteration k, the convex subproblem (6) is solved with CVXPY:
+    - the cost is quadratic, so its second-order Taylor model is exact,
+    - the nonconvex constraint c(x) = 1/2 - ||x||^2 <= 0 is linearised like in (6):
+    c(x^k) - 2 <x^k, dx> <= 0,
+    - the box constraints are affine and kept as they are.
+    The subproblem is declared once with parameters (x^k, c(x^k)): only their values change.
+    Returns the last iterate and the history of the relevant quantities."""
+    n = A.shape[1]
+    xk = cp.Parameter(n)           # current iterate x^k
+    ck = cp.Parameter()            # constraint value c(x^k) = 1/2 - ||x^k||^2
+    dx = cp.Variable(n)            # step
+    subproblem = cp.Problem(cp.Minimize(0.5 * cp.sum_squares(A @ (xk + dx) - b)),
+                            [ck - 2 * (xk @ dx) <= 0, xk + dx >= 0, xk + dx <= 1])
+
+    f = lambda x: 0.5 * np.sum((A @ x - b)**2)
+    x = x0.copy()
+    hist = {'f': [f(x)], 'residual': [np.linalg.norm(A @ x - b)], 'norm2': [x @ x], 'step': []}
+    for k in range(k_max):
+        xk.value = x
+        ck.value = 0.5 - x @ x
+        subproblem.solve(solver=cp.CLARABEL)
+        if subproblem.status != cp.OPTIMAL:
+            print(f'  iteration {k}: subproblem {subproblem.status}, stop')
+            break
+        x = np.clip(x + dx.value, 0, 1)        # remove round-off values outside [0, 1]
+        hist['f'].append(f(x))
+        hist['residual'].append(np.linalg.norm(A @ x - b))
+        hist['norm2'].append(x @ x)
+        hist['step'].append(np.linalg.norm(dx.value))
+        if hist['step'][-1] <= tol:            # dx = 0  <=>  x^k is a KKT point of (7)
+            break
+    return x, hist
+
+def question_7():
+
+    print("\nQuestion 7\n")
+
+    
+
+    n, m = 20, 30
+    np.random.seed(1)
+    A = np.random.randn(m, n)
+    b = np.random.randn(m)
+
+    # Solution of Q1 (box constraints only): it violates ||x||^2 >= 1/2, so it is an infeasible start
+    y = cp.Variable(n)
+    cp.Problem(cp.Minimize(0.5 * cp.sum_squares(A @ y - b)), [y >= 0, y <= 1]).solve(solver=cp.CLARABEL)
+
+    # Initial points: (name for the terminal, label for the figure, x0)
+    rs = np.random.RandomState(0)
+    starts = [('0.5 * ones', r'$x^0 = 0.5\,\mathbf{1}$', 0.5 * np.ones(n)),
+              ('uniform #1', r'$x^0 \sim \mathcal{U}([0,1]^n)$ #1', rs.rand(n)),
+              ('uniform #2', r'$x^0 \sim \mathcal{U}([0,1]^n)$ #2', rs.rand(n)),
+              ('0.1 * ones (infeasible)', r'$x^0 = 0.1\,\mathbf{1}$ (infeasible)', 0.1 * np.ones(n)),
+              ('Q1 solution (infeasible)', r'$x^0$ = solution of Q1 (infeasible)', y.value.copy())]
+
+    results = []
+    for name, label, x0 in starts:
+        x, h = sqp_solver(A, b, x0)
+        results.append((label, x, h))
+        print(f'{name:25s}: {len(h["step"]):2d} iterations, f(x*) = {h["f"][-1]:.6f}, '
+              f'||x*||^2 - 1/2 = {x @ x - 0.5:+.1e}, min(x*) = {x.min():.1e}, max(x*) = {x.max():.4f}')
+
+    f_best = min(h['f'][-1] for _, _, h in results)
+    x_best = min(results, key=lambda r: r[2]['f'][-1])[1]
+    print(f'\nBest cost: {f_best:.8f}; max distance between the final points: '
+          f'{max(np.linalg.norm(x - x_best) for _, x, _ in results):.1e}')
+
+    # Figure: (a) cost, (b) step length, (c) nonconvex constraint, along the iterations
+    fig, ax = plt.subplots(1, 3, figsize=(6.3, 2.9))
+    markers = ['o', 's', '^', 'D', 'v']
+    for (label, x, h), mk in zip(results, markers):
+        ax[0].semilogy(np.abs(np.array(h['f']) - f_best) / f_best, marker=mk, label=label)
+        ax[1].semilogy(np.arange(1, len(h['step']) + 1), h['step'], marker=mk)
+        ax[2].plot(np.array(h['norm2']) - 0.5, marker=mk)
+    ax[0].set_ylabel(r'$|f(x^k) - f_{\mathrm{best}}| \,/\, f_{\mathrm{best}}$')
+    ax[0].set_title('(a) Cost')
+    ax[1].set_ylabel(r'$\|\delta x^k\|_2$')
+    ax[1].set_title('(b) Step length')
+    ax[2].axhline(0, color='black', linewidth=0.8)
+    ax[2].set_yscale('symlog', linthresh=1e-2)
+    ax[2].set_ylabel(r'$\|x^k\|_2^2 - 1/2$')
+    ax[2].set_title('(c) Constraint')
+    for a in ax:
+        a.set_xlabel('Iteration $k$')
+        a.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
+        a.grid(alpha=0.4)
+    handles, labels = ax[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='lower center', ncol=3, fontsize=8, frameon=False)
+    plt.tight_layout(rect=(0, 0.16, 1, 1))
+    plt.savefig('q7_sqp.pdf')
+    plt.show()
+
+
+
+
+### Question 8)
+
+def slsqp_solver(A, b, x0):
+    """Same problem (7) with scipy.optimize: SLSQP, exact gradients of the cost and of the constraint."""
+    n = A.shape[1]
+    f = lambda x: 0.5 * np.sum((A @ x - b)**2)
+    grad = lambda x: A.T @ (A @ x - b)
+    constraint = {'type': 'ineq', 'fun': lambda x: x @ x - 0.5, 'jac': lambda x: 2 * x}   # ||x||^2 - 1/2 >= 0
+    return sp.minimize(f, x0, jac=grad, method='SLSQP', bounds=[(0, 1)] * n,
+                    constraints=[constraint], options={'ftol': 1e-12, 'maxiter': 500})
+
+
+def question_8():
+
+    print("\nQuestion 8\n")
+
+    n, m = 20, 30
+    np.random.seed(1)
+    A = np.random.randn(m, n)
+    b = np.random.randn(m)
+    f = lambda x: 0.5 * np.sum((A @ x - b)**2)
+    n_rep=5
+
+    # Same initial points as in Question 7
+    y = cp.Variable(n)
+    cp.Problem(cp.Minimize(0.5 * cp.sum_squares(A @ y - b)), [y >= 0, y <= 1]).solve(solver=cp.CLARABEL)
+    rs = np.random.RandomState(0)
+    starts = [('0.5 * ones', 0.5 * np.ones(n)), ('uniform #1', rs.rand(n)), ('uniform #2', rs.rand(n)),
+            ('0.1 * ones (infeasible)', 0.1 * np.ones(n)), ('Q1 solution (infeasible)', y.value.copy())]
+
+    rows = []
+    for name, x0 in starts:
+        t_sqp, t_slsqp = [], []
+        for _ in range(n_rep):                       # median time over n_rep runs
+            t0 = time.perf_counter()
+            x_sqp, h = sqp_solver(A, b, x0)
+            t_sqp.append(time.perf_counter() - t0)
+            t0 = time.perf_counter()
+            res = slsqp_solver(A, b, x0)
+            t_slsqp.append(time.perf_counter() - t0)
+        for method, x, nit, t in [('SQP + CVXPY', x_sqp, len(h['step']), t_sqp),
+                                ('SLSQP', res.x, res.nit, t_slsqp)]:
+            rows.append({'start': name, 'method': method, 'time [ms]': 1e3 * np.median(t),
+                        'iterations': nit, 'cost f(x*)': f(x), '||x*||^2 - 1/2': x @ x - 0.5,
+                        'box violation': max(0.0, -x.min(), x.max() - 1)})
+        print(f'{name:25s}: ||x_SQP - x_SLSQP|| = {np.linalg.norm(x_sqp - res.x):.1e}, SLSQP success = {res.success}')
+
+    table = pd.DataFrame(rows)
+    print()
+    print(table.to_string(index=False, float_format='{:.4g}'.format,
+                        formatters={'cost f(x*)': '{:.8f}'.format}))
+    print('\nMedian over the initial points:')
+    print(table.groupby('method')[['time [ms]', 'iterations']].median().round(2))
+
+
+
+
+
+
+### Question 9)
+
+def kurtosis_coefficients(Ytrain):
+    """Coefficients of Problem (4): L2 and the square root of S2 Sigma4 S2^T (provided functions)."""
+    n = Ytrain.shape[1]
+    D2, L2, S4 = compute_coefficients(Ytrain, n)
+    S2 = D2.T @ D2 @ L2
+    Sigma_4_sqrt = np.real(sqrtm(S2 @ S4 @ S2.T))       # sqrtm may return tiny imaginary parts
+    return L2, 0.5 * (Sigma_4_sqrt + Sigma_4_sqrt.T)    # symmetrise the round-off errors
+
+
+def kurtosis_value(x, L2, Sigma_4_sqrt):
+    """Value of Problem (4) at a portfolio x: g(x) = ||[S2 Sigma4 S2^T]^{1/2} L2 vec(x x^T)||_2,
+    i.e. the square root of the fourth central moment of the daily portfolio return."""
+    return np.linalg.norm(Sigma_4_sqrt @ (L2 @ np.outer(x, x).reshape(-1)))
+
+
+def kurtosis_reference(Ytrain, mu, r_min=R_MIN):
+    """Certified global minimiser, used only to assess the SCP. Since g(x)^2 = mean(((r_t - r_mean)^T x)^4),
+    minimising g is equivalent to the CONVEX problem  min ||R x||_4  under the constraints of Problem (1)."""
+    R = (Ytrain - Ytrain.mean()).to_numpy()              # centred daily returns
+    x = cp.Variable(R.shape[1])
+    cp.Problem(cp.Minimize(cp.pnorm(R @ x, 4)), [cp.sum(x) == 1, x >= 0, mu.ravel() @ x >= r_min]
+               ).solve(solver=cp.CLARABEL, tol_gap_abs=1e-9, tol_gap_rel=1e-9, tol_feas=1e-9)
+    return np.maximum(x.value, 0)
+
+
+def kurtosis_scp_solve(L2, Sigma_4_sqrt, mu, x0, r_min=R_MIN, k_max=100, tol=1e-7, as_printed=False):
+    """SCP for Problem (4) based on the perturbation problems (8), solved with CVXPY.
+
+    Two changes w.r.t. (8) as printed in the subject (as_printed=True keeps them, to show the issue):
+      - X = x x^T is linearised symmetrically: X^k + dX = x^k x^k^T + x^k dx^T + dx x^k^T,
+      - the constraint X^k + dX >= 0 (PSD) is removed.
+    With 2 x^k dx^T or with the PSD constraint, every feasible dx is parallel to x^k, hence dx = 0
+    as soon as 1^T x^k = 1: the iterates never move.
+    All the variables are updated additively (x = x^k + alpha dx, X = X^k + alpha dX, ...); the step
+    alpha = 1 is halved if the true cost does not decrease enough (safeguard, almost never used)."""
+    n = len(x0)
+    p = n * (n + 1) // 2
+    # Parameters: current iterate (x^k, X^k, z^k, g^k) and the product x^k x^k^T
+    xk = cp.Parameter(n)
+    Xk = cp.Parameter((n, n), symmetric=True)
+    xxk = cp.Parameter((n, n), symmetric=True)
+    zk = cp.Parameter((p, 1))
+    gk = cp.Parameter()
+    # Perturbations
+    dx = cp.Variable(n)
+    dX = cp.Variable((n, n), symmetric=True)
+    dz = cp.Variable((p, 1))
+    dg = cp.Variable()
+
+    if as_printed:
+        linearisation = xxk + 2 * cp.outer(xk, dx)
+    else:
+        linearisation = xxk + cp.outer(xk, dx) + cp.outer(dx, xk)
+    constraints = [Xk + dX == linearisation,
+                   zk + dz == L2 @ cp.reshape(cp.vec(Xk + dX, order='F'), (n * n, 1), order='F'),
+                   cp.SOC(gk + dg, Sigma_4_sqrt @ (zk + dz)),
+                   cp.sum(xk + dx) == 1,
+                   xk + dx >= 0,
+                   mu.ravel() @ (xk + dx) >= r_min]
+    if as_printed:
+        constraints.append(Xk + dX >> 0)
+    subproblem = cp.Problem(cp.Minimize(gk + dg), constraints)
+
+    g_true = lambda v: kurtosis_value(v, L2, Sigma_4_sqrt)
+    x, X = x0.copy(), np.outer(x0, x0)
+    z, g = L2 @ X.reshape(-1, 1), g_true(x0)
+    hist = {'g': [g_true(x)], 'step': []}
+    t0 = time.perf_counter()
+    for k in range(k_max):
+        xk.value, Xk.value, xxk.value, zk.value, gk.value = x, X, np.outer(x, x), z, g
+        subproblem.solve(solver=cp.CLARABEL, tol_gap_abs=1e-9, tol_gap_rel=1e-9, tol_feas=1e-9)
+        if subproblem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
+            print(f'  iteration {k}: subproblem {subproblem.status}, stop')
+            break
+        predicted_decrease = g_true(x) - subproblem.value
+        if tol > 0 and predicted_decrease <= 1e-12 * g_true(x):
+            break                                   # no predicted decrease: x^k is stationary
+        alpha = 1.0                                 # safeguard: backtracking on the true cost
+        while g_true(x + alpha * dx.value) > g_true(x) - 1e-4 * alpha * predicted_decrease and alpha > 1e-3:
+            alpha /= 2
+        x = x + alpha * dx.value
+        X = X + alpha * dX.value
+        z = z + alpha * dz.value
+        g = g + alpha * dg.value
+        hist['g'].append(g_true(x))
+        hist['step'].append(alpha * np.linalg.norm(dx.value))
+        if hist['step'][-1] <= tol:
+            break
+    hist['time'] = time.perf_counter() - t0
+    return x, hist
+
+
+def portfolio_statistics(x, Y):
+    """Annualised return and std. dev. [%], fourth-moment root m4^(1/4) [% per day], kurtosis m4 / sigma^4."""
+    r = Y.to_numpy() @ x.ravel()                     # daily returns of the portfolio [%]
+    c = r - r.mean()
+    m2, m4 = np.mean(c**2), np.mean(c**4)
+    return {'Return [%/yr]': 252 * r.mean(), 'Std [%/yr]': np.sqrt(252 * np.var(r, ddof=1)),
+            'm4^(1/4) [%/day]': m4**0.25, 'Kurtosis': m4 / m2**2}
+
+
+def question_9():
+
+    print("\nQuestion 9\n")
+
+    n = 20
+    Ytrain, Ytest = download_finance_data(n_assets=n)
+    mu, sigma = compute_moments(Ytrain)
+    L2, Sigma_4_sqrt = kurtosis_coefficients(Ytrain)
+    g = lambda v: kurtosis_value(v, L2, Sigma_4_sqrt)
+
+    x_mv = markovitz_portfolio(mu, sigma).ravel()           # minimum-variance portfolio (Q4)
+    x_ref = kurtosis_reference(Ytrain, mu)                   # certified global minimiser
+    g_star = g(x_ref)
+    print(f'Reference optimal value (convex reformulation): g* = {g_star:.8f}')
+
+    # Initial points (all feasible)
+    rs = np.random.RandomState(1)
+    starts = [('Equal weights', np.ones(n) / n),
+              ('Min.-variance portfolio', x_mv),
+              ('Asset of largest mean', np.eye(n)[np.argmax(mu)]),
+              ('Random (Dirichlet) #1', rs.dirichlet(np.ones(n))),
+              ('Random (Dirichlet) #2', rs.dirichlet(0.2 * np.ones(n)))]
+
+    results = []
+    for name, x0 in starts:
+        x, h = kurtosis_scp_solve(L2, Sigma_4_sqrt, mu, x0)
+        results.append((name, x, h))
+        print(f'{name:24s}: mu^T x0 - r_min = {mu.ravel() @ x0 - R_MIN:+.4f}, {len(h["step"]):2d} iterations, '
+              f'{h["time"]:.2f} s, (g - g*)/g* = {(g(x) - g_star) / g_star:+.1e}, '
+              f'||x - x*||_1 = {np.sum(np.abs(x - x_ref)):.1e}')
+
+    # Perturbation problems (8) as printed in the subject: the iterates do not move
+    _, h_printed = kurtosis_scp_solve(L2, Sigma_4_sqrt, mu, np.ones(n) / n, k_max=15, tol=0.0, as_printed=True)
+    print(f'\n(8) as printed, from equal weights: max ||dx|| over 15 iterations = {max(h_printed["step"]):.1e}')
+
+    # Figure 1: convergence of the SCP
+    fig, ax = plt.subplots(1, 2, figsize=(6.3, 3.1))
+    markers = ['o', 's', '^', 'D', 'v']
+    for (name, x, h), mk in zip(results, markers):
+        ax[0].semilogy(np.abs(np.array(h['g']) - g_star) / g_star, marker=mk, markevery=3, label=name)
+        ax[1].semilogy(np.arange(1, len(h['step']) + 1), h['step'], marker=mk, markevery=3)
+    ax[0].semilogy(np.abs(np.array(h_printed['g']) - g_star) / g_star, 'k--', label='(8) as printed')
+    ax[0].set_ylabel(r'$|g(x^k) - g^\star| \,/\, g^\star$')
+    ax[0].set_title('(a) Optimality gap')
+    ax[1].set_ylabel(r'$\|\delta x^k\|_2$')
+    ax[1].set_title('(b) Step length')
+    for a in ax:
+        a.set_xlabel('Iteration $k$')
+        a.grid(alpha=0.4)
+    handles, labels = ax[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='lower center', ncol=3, fontsize=8, frameon=False)
+    plt.tight_layout(rect=(0, 0.14, 1, 1))
+    plt.savefig('q9_scp_convergence.pdf')
+    plt.show()
+
+    # Comparison with the minimum-variance portfolio, on the training and test sets
+    x_mk = results[0][1]                                    # minimum-kurtosis portfolio (SCP)
+    stats = []
+    for label, x in [('Min. variance', x_mv), ('Min. kurtosis', x_mk)]:
+        for period, Y in [('2016-2019', Ytrain), ('2020', Ytest)]:
+            stats.append({'Portfolio': label, 'Period': period, **portfolio_statistics(x, Y)})
+    print('\nMinimum-variance vs minimum-kurtosis portfolio:')
+    print(pd.DataFrame(stats).round(3).to_string(index=False))
+
+    # Figure 2: optimal weights and distribution of the daily returns in 2020
+    fig, ax = plt.subplots(1, 2, figsize=(6.3, 3.0), gridspec_kw={'width_ratios': [1.4, 1]})
+    pos = np.arange(n)
+    ax[0].bar(pos - 0.2, 100 * x_mv, width=0.4, label='Min. variance')
+    ax[0].bar(pos + 0.2, 100 * x_mk, width=0.4, label='Min. kurtosis')
+    ax[0].set_xticks(pos, Ytrain.columns, rotation=90, fontsize=8)
+    ax[0].set_ylabel('Weight [%]')
+    ax[0].set_title('(a) Optimal weights')
+    ax[0].grid(axis='y', alpha=0.4)
+    ax[0].legend(fontsize=8)
+    returns = {'Min. variance': Ytest.to_numpy() @ x_mv, 'Min. kurtosis': Ytest.to_numpy() @ x_mk}
+    bins = np.linspace(min(r.min() for r in returns.values()), max(r.max() for r in returns.values()), 40)
+    for lab, r in returns.items():
+        ax[1].hist(r, bins=bins, density=True, histtype='step', linewidth=1.5, label=lab)
+    ax[1].set_yscale('log')
+    ax[1].set_xlabel('Daily return in 2020 [%]')
+    ax[1].set_ylabel('Density (log scale)')
+    ax[1].set_title('(b) Returns in 2020')
+    ax[1].grid(alpha=0.4)
+    ax[1].legend(fontsize=8)
+    plt.tight_layout()
+    plt.savefig('q9_kurtosis_vs_variance.pdf')
+    plt.show()
+
+    
+
+
 #main
 
 
-question_5()
+question_9()
 
 
