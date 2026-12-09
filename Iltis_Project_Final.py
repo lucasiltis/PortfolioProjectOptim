@@ -81,7 +81,7 @@ def question_2():
     print('x* =', np.round(x_opt, 4))
 
     # Linear regression in log-log scale: time ~ C * n^p
-    big = n_list >= 0       # small sizes are dominated by the fixed overhead of CVXPY
+    big = n_list >= 0       # fit on all sizes
     p, logC = np.polyfit(np.log(n_list[big]), np.log(temps[big]), 1)
     print(f'\nEmpirical growth: time ~ n^{p:.2f}')
 
@@ -216,7 +216,7 @@ def download_finance_data(n_assets=10):
 
     return training_df, testing_df
 
-# Minimal expected daily return [%]: 1.7 % per year (Livret A 12-2026, free-risk rate) 
+# Minimal expected daily return [%]: 1.7 % per year (Livret A rate since August 2026, risk-free rate) 
 R_MIN = 1.7 / 252
 
 
@@ -524,7 +524,7 @@ def kurtosis_reference(Ytrain, mu, r_min=R_MIN):
 def kurtosis_scp_solve(L2, Sigma_4_sqrt, mu, x0, r_min=R_MIN, k_max=100, tol=1e-7, as_printed=False):
     """SCP for Problem (4) based on the perturbation problems (8), solved with CVXPY.
 
-    Two changes w.r.t. (8) as printed in the subject (as_printed=True keeps them, to show the issue):
+    Two changes with respect to (8) as printed in the subject (as_printed=True keeps them, to show the issue):
       - X = x x^T is linearised symmetrically: X^k + dX = x^k x^k^T + x^k dx^T + dx x^k^T,
       - the constraint X^k + dX >= 0 (PSD) is removed.
     With 2 x^k dx^T or with the PSD constraint, every feasible dx is parallel to x^k, hence dx = 0
@@ -685,13 +685,111 @@ def question_9():
     plt.savefig('q9_kurtosis_vs_variance.pdf')
     plt.show()
 
-    
 
+### Question 10)
+
+
+def kurtosis_slsqp_solve(L2, Sigma_4_sqrt, mu, x0, r_min=R_MIN, lifted=True):
+    """Problem (4) with scipy.optimize and SLSQP, with exact gradients.
+
+    lifted=True : unknowns w = (x, z, g), as in Problem (4). X is eliminated: since z = L2 vec(X)
+                  collects the entries of the symmetric matrix X, the nonconvex constraint X = x x^T
+                  becomes z = L2 vec(x x^T).
+    lifted=False: z and g are eliminated too, i.e. min_x g(x) under the constraints of Problem (1).
+    """
+    n = len(x0)
+    p = n * (n + 1) // 2
+    M = Sigma_4_sqrt.T @ Sigma_4_sqrt
+    mu = mu.ravel()
+    s = lambda x: L2 @ np.outer(x, x).reshape(-1)                          # L2 vec(x x^T)
+    jac_s = lambda x: L2 @ (np.kron(x[:, None], np.eye(n)) + np.kron(np.eye(n), x[:, None]))
+
+    if lifted:
+        w0 = np.concatenate([x0, s(x0), [kurtosis_value(x0, L2, Sigma_4_sqrt)]])
+        cost = lambda w: w[-1]                                            # minimise g
+        cost_grad = lambda w: np.eye(n + p + 1)[-1]
+        cone = lambda w: np.linalg.norm(Sigma_4_sqrt @ w[n:n + p])        # ||Sigma_4^(1/2) z||
+        constraints = [
+            {'type': 'eq', 'fun': lambda w: w[n:n + p] - s(w[:n]),         # z = L2 vec(x x^T)
+             'jac': lambda w: np.hstack([-jac_s(w[:n]), np.eye(p), np.zeros((p, 1))])},
+            {'type': 'eq', 'fun': lambda w: np.sum(w[:n]) - 1,
+             'jac': lambda w: np.concatenate([np.ones(n), np.zeros(p + 1)])},
+            {'type': 'ineq', 'fun': lambda w: w[-1] - cone(w),            # SOC: ||...|| <= g
+             'jac': lambda w: np.concatenate([np.zeros(n), -M @ w[n:n + p] / cone(w), [1.0]])},
+            {'type': 'ineq', 'fun': lambda w: mu @ w[:n] - r_min,
+             'jac': lambda w: np.concatenate([mu, np.zeros(p + 1)])}]
+        bounds = [(0, 1)] * n + [(None, None)] * (p + 1)
+    else:
+        w0 = x0.copy()
+        cost = lambda x: np.sqrt(s(x) @ M @ s(x))                         # g(x)
+        cost_grad = lambda x: jac_s(x).T @ (M @ s(x)) / cost(x)
+        constraints = [{'type': 'eq', 'fun': lambda x: np.sum(x) - 1, 'jac': lambda x: np.ones(n)},
+                       {'type': 'ineq', 'fun': lambda x: mu @ x - r_min, 'jac': lambda x: mu}]
+        bounds = [(0, 1)] * n
+
+    t0 = time.perf_counter()
+    res = sp.minimize(cost, w0, jac=cost_grad, method='SLSQP', bounds=bounds, constraints=constraints,
+                      options={'ftol': 1e-12, 'maxiter': 1000})
+    return res.x[:n], {'time': time.perf_counter() - t0, 'iterations': res.nit, 'success': res.success}
+
+
+def question_10():
+
+    print("\nQuestion 10\n")
+
+    n = 20
+    Ytrain, Ytest = download_finance_data(n_assets=n)
+    mu, sigma = compute_moments(Ytrain)
+    L2, Sigma_4_sqrt = kurtosis_coefficients(Ytrain)
+    g = lambda v: kurtosis_value(v, L2, Sigma_4_sqrt)
+
+    x_ref = kurtosis_reference(Ytrain, mu)                   # certified global minimiser
+    g_star = g(x_ref)
+    x_mv = markovitz_portfolio(mu, sigma).ravel()
+    print(f'Reference optimal value (convex reformulation): g* = {g_star:.8f}\n')
+
+    # Same initial points as in Question 9
+    rs = np.random.RandomState(1)
+    starts = [('Equal weights', np.ones(n) / n),
+              ('Min.-variance portfolio', x_mv),
+              ('Asset of largest mean', np.eye(n)[np.argmax(mu)]),
+              ('Random (Dirichlet) #1', rs.dirichlet(np.ones(n))),
+              ('Random (Dirichlet) #2', rs.dirichlet(0.2 * np.ones(n)))]
+
+    rows = []
+    for name, x0 in starts:
+        x_scp, h = kurtosis_scp_solve(L2, Sigma_4_sqrt, mu, x0)
+        h['iterations'] = len(h['step'])
+        runs = [('SCP + CVXPY (Q9)', x_scp, h),
+                ('SLSQP on (4)', *kurtosis_slsqp_solve(L2, Sigma_4_sqrt, mu, x0, lifted=True)),
+                ('SLSQP, x only', *kurtosis_slsqp_solve(L2, Sigma_4_sqrt, mu, x0, lifted=False))]
+        for method, x, info in runs:
+            violation = max(abs(np.sum(x) - 1), -np.min(x), R_MIN - mu.ravel() @ x, 0)
+            rows.append({'Start': name, 'Method': method,
+                         'Time [ms]': 1e3 * info['time'],
+                         'Iterations': info['iterations'],
+                         '(g - g*)/g*': (g(x) - g_star) / g_star,
+                         '||x - x*||_1': np.sum(np.abs(x - x_ref)),
+                         'Max. violation': violation})
+    df = pd.DataFrame(rows)
+    fmt = {'Time [ms]': '{:.1f}'.format, 'Iterations': '{:.0f}'.format, '(g - g*)/g*': '{:+.1e}'.format,
+           '||x - x*||_1': '{:.1e}'.format, 'Max. violation': '{:.1e}'.format}
+    print(df.to_string(index=False, formatters=fmt))
+    print('\nMedian over the 5 initial points:')
+    print(df.drop(columns='Start').groupby('Method', sort=False).median().to_string(formatters=fmt))
 
 
 #main
 
-
+question_1()
+question_2()
+question_3()
+question_4()
+question_5()
+question_6()
+question_7()
+question_8()
 question_9()
+question_10()
 
 
